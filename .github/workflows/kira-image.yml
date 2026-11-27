@@ -1,0 +1,182 @@
+name: Kira image
+
+# Builds the image that Kira's gateway (`omniroute-public`) runs, from a `kira-v*` tag of this fork.
+# Kira fork only: upstream does not have this file. See docs/ops/KIRA_FORK.md.
+#
+# - A tag `kira-v<upstream version>.<n>` builds the plain image (Dockerfile target `runner-base`, the
+#   same one upstream publishes as `diegosouzapw/omniroute`) for linux/amd64 and pushes it to GHCR as
+#   ghcr.io/<owner>/omniroute:<tag>. The tag is the only moving part: nothing here pushes `latest`,
+#   `next` or any mutable name.
+# - A manual run (workflow_dispatch) builds and tests the same way and does NOT push, so a change can be
+#   checked before it is tagged. Set `push` to true only to publish an image of a branch under a tag name
+#   that you give it.
+# - The token-limit tests run first. A tag whose tests fail publishes nothing.
+#
+# Only amd64: the gateway runs on `prod-ext-apps-id`. Add arm64 here if that changes.
+
+on:
+  push:
+    tags:
+      - "kira-v*"
+  workflow_dispatch:
+    inputs:
+      push:
+        description: "Push the image to GHCR (only with an explicit image tag)"
+        type: boolean
+        default: false
+      image_tag:
+        description: "Image tag to push when `push` is true, such as kira-v3.8.55.1"
+        type: string
+        default: ""
+
+concurrency:
+  group: kira-image-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/omniroute
+
+jobs:
+  test:
+    name: Token-limit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "26.12.1"
+          package-manager-cache: false
+
+      - name: Install
+        run: npm ci
+
+      - name: Token-limit tests
+        run: >
+          node --import tsx/esm --import ./open-sse/utils/setupPolyfill.ts
+          --import ./tests/_setup/isolateDataDir.ts --test --test-force-exit
+          tests/unit/token-limit-cache-read-weight.test.ts
+          tests/unit/token-limits.test.ts
+          tests/unit/service-token-limit-counter.test.ts
+          tests/unit/token-limits-per-window.test.ts
+          tests/unit/chatcore-upstream-timeouts.test.ts
+          tests/unit/chatcore-streaming-usage-stats.test.ts
+          tests/unit/chatcore-non-streaming-usage-stats.test.ts
+          tests/unit/key-quota-enforcement-hotpath.test.ts
+          tests/unit/billable-tokens-reasoning-subset.test.ts
+          tests/unit/token-limit-seed-current-request-18898.test.ts
+        env:
+          DISABLE_SQLITE_AUTO_BACKUP: "true"
+
+      - name: Typecheck
+        run: npm run typecheck:core
+
+  image:
+    name: Build and push (linux/amd64)
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Resolve the image tag
+        id: tag
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_PUSH: ${{ inputs.push }}
+          INPUT_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -eu
+          if [ "$EVENT" = "push" ]; then
+            tag="$REF_NAME"; push=true
+          else
+            tag="$INPUT_TAG"; push="$INPUT_PUSH"
+          fi
+          if [ "$push" = "true" ]; then
+            case "$tag" in
+              kira-v*.*) ;;
+              *) echo "An image to push needs a tag like kira-v3.8.55.1, got '$tag'." >&2; exit 1 ;;
+            esac
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "push=$push" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Login to GitHub Container Registry
+        if: steps.tag.outputs.push == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The same heap upstream validated for the webpack build inside BuildKit on 16 GB hosted runners
+      # (docker-publish.yml). A smaller value risks an out-of-memory build.
+      - name: Build, and push when a tag was asked for
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          target: runner-base
+          platforms: linux/amd64
+          build-args: |
+            OMNIROUTE_USE_TURBOPACK=0
+            OMNIROUTE_BUILD_MEMORY_MB=12288
+          push: ${{ steps.tag.outputs.push == 'true' }}
+          load: ${{ steps.tag.outputs.push != 'true' }}
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.tag.outputs.tag || 'kira-build-check' }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.tag.outputs.tag }}
+
+      - name: Smoke test the image
+        if: steps.tag.outputs.push != 'true'
+        env:
+          REF: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag || 'kira-build-check' }}
+        run: |
+          set -eu
+          docker run -d --name or -p 20128:20128 -e REQUIRE_API_KEY=true "$REF"
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:20128/api/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs or || true
+          exit 1
+
+      - name: Summary
+        if: always()
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          PUSHED: ${{ steps.tag.outputs.push }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          {
+            echo "### Kira image"
+            echo ""
+            echo "- tag: \`$TAG\`"
+            echo "- pushed: \`$PUSHED\`"
+            echo "- digest: \`$DIGEST\`"
+            echo "- commit: \`$COMMIT\`"
+          } >> "$GITHUB_STEP_SUMMARY"

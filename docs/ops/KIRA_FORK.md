@@ -67,11 +67,31 @@ Kira repository, whenever you rebase.
 3. `git rebase --onto <new-base> <old-base> kira/stable`. Resolve conflicts in the two files named above.
 4. Run the token-limit tests (see "Checks before a tag"). A rebase that applies cleanly can still break the
    counter when upstream changes what `computeBillableTokens` does, so the tests matter more than the merge result.
-5. Tag, build, deploy to the canary, then production, as `docs/omniroute-fork.md` in the Kira repository says.
+5. Tag (which builds the image, see "Building the image"), then deploy to the canary and production as
+   `docs/omniroute-fork.md` in the Kira repository says.
 
 A migration that upstream adds runs when the new image starts and is **not reversible**: OmniRoute does not
 support downgrading its schema (`docs/ops/DATABASE_GUIDE.md`). Back up the data volume before the first start of
 a new base.
+
+## Building the image
+
+`.github/workflows/kira-image.yml` builds the image that Kira's gateway runs. It exists only in this fork.
+
+- **A tag builds and pushes.** Pushing a tag `kira-v<upstream>.<n>` runs the token-limit tests and the typecheck,
+  then builds the plain image (Dockerfile target `runner-base`, `linux/amd64`) and pushes it to
+  `ghcr.io/<owner>/omniroute:<tag>`. The tag is the only name pushed: the workflow never writes `latest` or `next`.
+- **A manual run only checks.** Running the workflow by hand builds the image, starts it and reads `/api/health`,
+  and pushes nothing. Use it before tagging, from the branch you are about to tag.
+- **A tag with failing tests publishes nothing.**
+- **No build cache.** An image that production runs is built from scratch. The first build of a base takes about an
+  hour on a hosted runner.
+
+Tag from `kira/stable` after its checks pass: `git tag -a kira-v3.8.55.1 -m "<upstream commit>"`, then
+`git push <fork remote> kira-v3.8.55.1`. The tag message records the upstream commit the base is.
+
+The other workflows in `.github/workflows/` belong to upstream and assume its organisation. In this fork they are
+either not triggered by our branch names or fail for lack of upstream's secrets and runners. Do not rely on them.
 
 ## Checks before a tag
 
