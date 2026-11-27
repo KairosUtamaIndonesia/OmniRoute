@@ -13,6 +13,7 @@
  */
 
 import { getDbInstance } from "../../src/lib/db/core.ts";
+import { readCacheReadWeightSync, weightedBillableTokens } from "@/lib/usage/tokenLimitWeight";
 import {
   resetWindowIfElapsed,
   getWindowUsage,
@@ -61,44 +62,61 @@ export function seedWindowUsageFromHistory(
   const bounds = upperBound ? [lowerBound, upperBound] : [lowerBound];
   const db = getDbInstance();
 
-  // Canonical billable total = input + output (+ reasoning only when it exceeds output).
-  // tokens_cache_read and tokens_cache_creation are a BREAKDOWN already inside tokens_input (see
-  // migration 012_fix_token_input_cache_tokens.sql) — summing them again would double-count.
-  // Reasoning is a subset of tokens_output unless the provider reported it as a separate bucket,
-  // and then both are billed (#15496).
-  // This must mirror computeBillableTokens() in chatCore/upstreamTimeouts.ts.
-  const tokenSum = `COALESCE(SUM(
-      COALESCE(tokens_input, 0) + COALESCE(tokens_output, 0)
-      + CASE WHEN COALESCE(tokens_reasoning, 0) > COALESCE(tokens_output, 0)
-          THEN COALESCE(tokens_reasoning, 0) ELSE 0 END
-    ), 0) AS total`;
+  // Canonical billable total = weightedBillableTokens(): input + output (+ reasoning only when it
+  // exceeds output). tokens_cache_read and tokens_cache_creation are a BREAKDOWN already inside
+  // tokens_input (see migration 012_fix_token_input_cache_tokens.sql) - summing them again would
+  // double-count. Reasoning is a subset of tokens_output unless the provider reported it as a
+  // separate bucket, and then both are billed (#15496). Cache-read tokens count at the
+  // `tokenLimitCacheReadWeight` setting. At weight 1 this is a plain SQL SUM (same result,
+  // cheaper); below 1 each row goes through the SAME function the live path uses
+  // (computeBillableTokens in chatCore/upstreamTimeouts.ts), so they cannot drift and the
+  // per-row integer rounding matches.
+  const weight = readCacheReadWeightSync();
 
-  let row: unknown;
+  let where: string;
+  let params: unknown[];
   if (limit.scopeType === "model") {
-    row = db
-      .prepare(
-        `SELECT ${tokenSum} FROM usage_history
-         WHERE api_key_id = ? AND model = ? AND timestamp >= ?${upperClause}`
-      )
-      .get(limit.apiKeyId, limit.scopeValue, ...bounds);
+    where = `api_key_id = ? AND model = ? AND timestamp >= ?${upperClause}`;
+    params = [limit.apiKeyId, limit.scopeValue, ...bounds];
   } else if (limit.scopeType === "provider") {
-    row = db
-      .prepare(
-        `SELECT ${tokenSum} FROM usage_history
-         WHERE api_key_id = ? AND provider = ? AND timestamp >= ?${upperClause}`
-      )
-      .get(limit.apiKeyId, limit.scopeValue, ...bounds);
+    where = `api_key_id = ? AND provider = ? AND timestamp >= ?${upperClause}`;
+    params = [limit.apiKeyId, limit.scopeValue, ...bounds];
   } else {
-    row = db
-      .prepare(
-        `SELECT ${tokenSum} FROM usage_history
-         WHERE api_key_id = ? AND timestamp >= ?${upperClause}`
-      )
-      .get(limit.apiKeyId, ...bounds);
+    where = `api_key_id = ? AND timestamp >= ?${upperClause}`;
+    params = [limit.apiKeyId, ...bounds];
   }
 
-  const total = row && typeof row === "object" ? (row as { total?: unknown }).total : 0;
-  const n = typeof total === "number" ? total : Number(total);
+  let n = 0;
+  if (weight >= 1) {
+    const row = db
+      .prepare(
+        `SELECT COALESCE(SUM(
+           COALESCE(tokens_input, 0) + COALESCE(tokens_output, 0)
+           + CASE WHEN COALESCE(tokens_reasoning, 0) > COALESCE(tokens_output, 0)
+               THEN COALESCE(tokens_reasoning, 0) ELSE 0 END
+         ), 0) AS total FROM usage_history WHERE ${where}`
+      )
+      .get(...params);
+    const total = row && typeof row === "object" ? (row as { total?: unknown }).total : 0;
+    n = typeof total === "number" ? total : Number(total);
+  } else {
+    const rows = db
+      .prepare(
+        `SELECT COALESCE(tokens_input, 0) AS input, COALESCE(tokens_output, 0) AS output,
+           COALESCE(tokens_reasoning, 0) AS reasoning, COALESCE(tokens_cache_read, 0) AS cacheRead
+         FROM usage_history WHERE ${where}`
+      )
+      .all(...params);
+    for (const r of rows as Array<{
+      input: number;
+      output: number;
+      reasoning: number;
+      cacheRead: number;
+    }>) {
+      n += weightedBillableTokens(r, weight);
+    }
+  }
+
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 

@@ -84,7 +84,9 @@ function recordBillableTokens(
     // Key-quota tpm/rpm counters advance for every successful call regardless
     // of token count (rpm always +1), so the gate in apiKeyPolicy sees current
     // usage. Mirrors recordTokenUsage's swallow-and-continue.
-    recordKeyQuotaUsage(apiKeyInfo.id, billable);
+    // tpm is a rate guard, so it keeps counting full tokens (weight 1), not the
+    // cache-discounted total the token limit gets.
+    recordKeyQuotaUsage(apiKeyInfo.id, computeBillableTokens(usage, 1));
     if (billable > 0)
       recordTokenUsage(
         apiKeyInfo.id,

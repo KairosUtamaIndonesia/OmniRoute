@@ -230,6 +230,25 @@ Request ──▶ quotaCheck()
                                    with Retry-After header
 ```
 
+### Cache-read weight in per-key token limits
+
+A key's token limit counts `input + output`, plus `reasoning` only when it exceeds `output`
+(reasoning is normally a subset of `output`; a provider that reports it as a separate bucket
+is billed for both). Prompt-cache **read** tokens are already inside `input`, so cache-heavy
+traffic (often ~97% reads) fills the meter far faster than the real work. The setting
+`tokenLimitCacheReadWeight` (number, `0`–`1`, default `1`) sets how much a cache-read token counts:
+
+`billable = (input − cacheRead) + cacheRead × weight + (reasoning > output ? output + reasoning : output)`,
+rounded down once per call.
+
+- `1` (default): unchanged. `0.1`: a cache read costs a tenth. `0`: cache reads are free.
+- Cache **creation** tokens stay at full weight. `cacheRead` is clamped to `input`.
+- Applies only to usage recorded after the change; existing counters are not rewritten.
+  A new window seeded from `usage_history` uses the weight current at seed time.
+- Set it with `PATCH /api/settings` and `{"tokenLimitCacheReadWeight": 0.1}` (management auth);
+  it takes effect within ~5 seconds.
+- The per-key tpm/rpm quota (`src/domain/keyQuota`) keeps counting full tokens.
+
 ### Quota Snapshots
 
 `quotaSnapshots` table stores **historical quota state** for trend analysis:

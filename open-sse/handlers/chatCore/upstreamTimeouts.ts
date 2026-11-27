@@ -12,10 +12,12 @@ import {
 import { getModelTimeoutMs } from "../../config/providerModels.ts";
 import { getRegistryEntry } from "../../config/providerRegistry.ts";
 import {
+  getPromptCacheReadTokens,
   getLoggedInputTokens,
   getLoggedOutputTokens,
   getReasoningTokens,
 } from "@/lib/usage/tokenAccounting";
+import { readCacheReadWeightSync, weightedBillableTokens } from "@/lib/usage/tokenLimitWeight";
 import { MAX_PROVIDER_SPECIFIC_TIMEOUT_MS } from "@/shared/validation/providerSpecificData";
 
 export function createBodyTimeoutError(timeoutMs: number): Error {
@@ -71,19 +73,25 @@ export function createAbortError(signal: AbortSignal): Error {
   return err;
 }
 
-/** Billable token total — mirrors the columns persisted by saveRequestUsage so the
- *  live token-limit counter stays consistent with usage_history seed-on-miss. */
-export function computeBillableTokens(usage: unknown): number {
-  // Cache read/creation tokens are a BREAKDOWN already contained inside
-  // getLoggedInputTokens (prompt_tokens / input_tokens). Adding them here would
-  // double-count. Reasoning tokens are a SUBSET of completion tokens for every shape the
-  // usage extractors fold (usageExtractor.ts, usageTracking.ts), so they are not added again.
-  // A reasoning count above completion can only be a provider that reports separate buckets;
-  // then both are billed - the same rule costCalculator.ts applies (#15496).
-  // Keep in sync with seedWindowUsageFromHistory (services/tokenLimitCounter.ts).
-  const output = getLoggedOutputTokens(usage);
-  const reasoning = getReasoningTokens(usage);
-  return getLoggedInputTokens(usage) + (reasoning > output ? output + reasoning : output);
+/** Billable token total for per-key token limits. Cache read/creation tokens are a BREAKDOWN
+ *  already contained inside getLoggedInputTokens (prompt_tokens / input_tokens), so they are
+ *  never added again. Reasoning tokens are a SUBSET of completion tokens for every shape the
+ *  usage extractors fold (usageExtractor.ts, usageTracking.ts); a reasoning count above
+ *  completion can only be a provider that reports separate buckets, and then both are billed -
+ *  the same rule costCalculator.ts applies (#15496). Cache-read tokens count at the
+ *  `tokenLimitCacheReadWeight` setting (default 1 = unchanged); `weight` overrides it.
+ *  The formula lives in weightedBillableTokens, shared with seedWindowUsageFromHistory
+ *  (services/tokenLimitCounter.ts), so the two cannot drift. */
+export function computeBillableTokens(usage: unknown, weight?: number): number {
+  return weightedBillableTokens(
+    {
+      input: getLoggedInputTokens(usage),
+      cacheRead: getPromptCacheReadTokens(usage),
+      output: getLoggedOutputTokens(usage),
+      reasoning: getReasoningTokens(usage),
+    },
+    weight ?? readCacheReadWeightSync()
+  );
 }
 
 /** Resolves the model-level `timeoutMs` registry override, when both

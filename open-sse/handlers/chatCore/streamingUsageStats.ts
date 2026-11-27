@@ -81,7 +81,9 @@ function recordStreamingBillableTokens(
     // Key-quota rpm/tpm advance on every stream, aborted or failed ones too: the
     // provider already generated the partial tokens, and the apiKeyPolicy gate
     // must see the request, or a key that aborts after the first token is never counted.
-    recordKeyQuotaUsage(ctx.apiKeyInfo.id, billable);
+    // tpm is a rate guard, so it keeps counting full tokens (weight 1), not the
+    // cache-discounted total the token limit gets.
+    recordKeyQuotaUsage(ctx.apiKeyInfo.id, usage ? computeBillableTokens(usage, 1) : 0);
     if (ctx.streamStatus === 200 && billable > 0)
       recordTokenUsage(
         ctx.apiKeyInfo.id,

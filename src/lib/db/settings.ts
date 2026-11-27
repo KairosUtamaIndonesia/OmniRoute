@@ -13,6 +13,7 @@ import {
 } from "@omniroute/open-sse/utils/proxyRefusalMemory.ts";
 import { isProxySkipRecentlyFailedEnabled } from "@/shared/utils/featureFlags";
 import { invalidateDbCache } from "./readCache";
+import { resetCacheReadWeightCache } from "../usage/tokenLimitWeight";
 import { encrypt, decrypt } from "./encryption";
 import { getProxyRegistryGeneration, resolveProxyForScopeFromRegistry } from "./proxies";
 import { syncRotatingEgressExemptions } from "./proxies/rotatingEgress";
@@ -224,6 +225,11 @@ export async function getSettings() {
     // #13917: operator-configurable ceiling for POST /api/settings/proxies/bulk-import.
     // Resolved through resolveProxyBulkImportLimit at both enforcement points.
     proxyBulkImportLimit: PROXY_BULK_IMPORT_LIMIT_DEFAULT,
+    // Per-API-key token limits: weight of prompt-cache READ tokens, 0..1 (1 = count in full,
+    // unchanged behaviour). Applies only to usage recorded after a change - existing
+    // counters are NOT rewritten (a cold window seeded from usage_history uses the weight
+    // current at seed time). See src/lib/usage/tokenLimitWeight.ts.
+    tokenLimitCacheReadWeight: 1,
     requestRetry: 3,
     maxRetryIntervalSec: 30,
     antigravitySignatureCacheMode: "enabled",
@@ -462,6 +468,7 @@ export async function updateSettings(
   });
   tx();
   invalidateDbCache("settings"); // Bust the read cache immediately
+  resetCacheReadWeightCache(); // token-limit cache-read weight is read through its own 5s cache
 
   // Bust proxy resolution cache when proxy toggle settings change
   const PROXY_TOGGLE_KEYS = ["proxyEnabled", "perKeyProxyEnabled"];

@@ -287,6 +287,8 @@ export const updateSettingsSchema = z.object({
   // "always" applies the short-circuit to every Claude-format request.
   claudeClassifierCompat: z.enum(["off", "auto", "always"]).optional(),
   autoRefreshProviderQuota: z.boolean().optional(),
+  /** Weight of prompt-cache read tokens in per-key token limits (1 = full, unchanged). */
+  tokenLimitCacheReadWeight: z.number().min(0).max(1).optional(),
   autoRefreshProviderQuotaInterval: z.number().int().min(10).max(3600).optional(),
   pinProviderQuotaToHome: z.boolean().optional(),
   showQuickStartOnHome: z.boolean().optional(),

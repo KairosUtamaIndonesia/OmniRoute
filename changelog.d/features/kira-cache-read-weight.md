@@ -1,0 +1,1 @@
+- **feat(token-limits):** new `tokenLimitCacheReadWeight` setting (0–1, default 1) lets per-API-key token limits count prompt-cache read tokens at a lower weight; default-off, existing counters are not rewritten (Kira fork patch)
