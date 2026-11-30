@@ -52,6 +52,8 @@ usage-stats files, `src/lib/db/settings.ts` and `src/shared/validation/settingsS
 `<upstream>` is the upstream version the base commit belongs to. `<n>` counts our builds on that base and starts
 again at 1 on a new base.
 
+**The base today** is upstream `release/v3.8.55` at `1a6849265d` (30 November 2026).
+
 **The base is not always a release tag.** Kira's gateway runs upstream's `:next` image because `:next` carries bug
 fixes that have not been released. So `kira/stable` can sit on a commit of an upstream `release/vX.Y.Z` branch
 rather than on its tag. Record the exact upstream commit in the tag message, and in `docs/omniroute-fork.md` in the
@@ -80,9 +82,12 @@ a new base.
 
 - **A tag builds and pushes.** Pushing a tag `kira-v<upstream>.<n>` runs the token-limit tests and the typecheck,
   then builds the plain image (Dockerfile target `runner-base`, `linux/amd64`) and pushes it to
-  `ghcr.io/<owner>/omniroute:<tag>`. The tag is the only name pushed: the workflow never writes `latest` or `next`.
-- **A manual run only checks.** Running the workflow by hand builds the image, starts it and reads `/api/health`,
-  and pushes nothing. Use it before tagging, from the branch you are about to tag.
+  `ghcr.io/<owner, lowercased>/omniroute:<tag>`. The tag is the only name pushed: the workflow never writes `latest` or `next`.
+- **A `kira-check-*` tag only checks.** It runs the same tests, build and smoke test (the image starts and
+  answers `/api/health`) and pushes nothing. Use it before the release tag: `git tag kira-check-<n>` on
+  `kira/stable`, then push the tag. GitHub offers a manual run only for a workflow file on the default branch, which
+  in this fork is the synced upstream branch, so a tag is how this file is tried from `kira/stable`. Delete a check
+  tag when it has done its job.
 - **A tag with failing tests publishes nothing.**
 - **No build cache.** An image that production runs is built from scratch. The first build of a base takes about an
   hour on a hosted runner.
