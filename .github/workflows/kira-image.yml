@@ -5,7 +5,7 @@ name: Kira image
 #
 # - A tag `kira-v<upstream version>.<n>` builds the plain image (Dockerfile target `runner-base`, the
 #   same one upstream publishes as `diegosouzapw/omniroute`) for linux/amd64 and pushes it to GHCR as
-#   ghcr.io/<owner>/omniroute:<tag>. The tag is the only moving part: nothing here pushes `latest`,
+#   ghcr.io/<owner, lowercased>/omniroute:<tag>. The tag is the only moving part: nothing here pushes `latest`,
 #   `next` or any mutable name.
 # - A manual run (workflow_dispatch) builds and tests the same way and does NOT push, so a change can be
 #   checked before it is tagged. Set `push` to true only to publish an image of a branch under a tag name
@@ -35,9 +35,6 @@ concurrency:
 
 permissions:
   contents: read
-
-env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/omniroute
 
 jobs:
   test:
@@ -92,6 +89,7 @@ jobs:
       - name: Resolve the image tag
         id: tag
         env:
+          OWNER: ${{ github.repository_owner }}
           EVENT: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_PUSH: ${{ inputs.push }}
@@ -109,8 +107,12 @@ jobs:
               *) echo "An image to push needs a tag like kira-v3.8.55.1, got '$tag'." >&2; exit 1 ;;
             esac
           fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "push=$push" >> "$GITHUB_OUTPUT"
+          # The owner is mixed case (KairosUtamaIndonesia); a registry repository name must be lowercase.
+          {
+            echo "image=ghcr.io/${OWNER,,}/omniroute"
+            echo "tag=$tag"
+            echo "push=$push"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -144,7 +146,7 @@ jobs:
           push: ${{ steps.tag.outputs.push == 'true' }}
           load: ${{ steps.tag.outputs.push != 'true' }}
           tags: |
-            ${{ env.IMAGE }}:${{ steps.tag.outputs.tag || 'kira-build-check' }}
+            ${{ steps.tag.outputs.image }}:${{ steps.tag.outputs.tag || 'kira-build-check' }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -153,7 +155,7 @@ jobs:
       - name: Smoke test the image
         if: steps.tag.outputs.push != 'true'
         env:
-          REF: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag || 'kira-build-check' }}
+          REF: ${{ steps.tag.outputs.image }}:${{ steps.tag.outputs.tag || 'kira-build-check' }}
         run: |
           set -eu
           docker run -d --name or -p 20128:20128 -e REQUIRE_API_KEY=true "$REF"
