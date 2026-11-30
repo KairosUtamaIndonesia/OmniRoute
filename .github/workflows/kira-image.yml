@@ -7,9 +7,9 @@ name: Kira image
 #   same one upstream publishes as `diegosouzapw/omniroute`) for linux/amd64 and pushes it to GHCR as
 #   ghcr.io/<owner, lowercased>/omniroute:<tag>. The tag is the only moving part: nothing here pushes `latest`,
 #   `next` or any mutable name.
-# - A manual run (workflow_dispatch) builds and tests the same way and does NOT push, so a change can be
-#   checked before it is tagged. Set `push` to true only to publish an image of a branch under a tag name
-#   that you give it.
+# - A tag `kira-check-<anything>` builds and tests the same way and does NOT push, so a change can be
+#   checked before the release tag. A manual run (workflow_dispatch) does the same once this file is on the
+#   repository's default branch; set `push` to true only to publish under a tag name that you give it.
 # - The token-limit tests run first. A tag whose tests fail publishes nothing.
 #
 # Only amd64: the gateway runs on `prod-ext-apps-id`. Add arm64 here if that changes.
@@ -18,6 +18,7 @@ on:
   push:
     tags:
       - "kira-v*"
+      - "kira-check-*"
   workflow_dispatch:
     inputs:
       push:
@@ -97,7 +98,14 @@ jobs:
         run: |
           set -eu
           if [ "$EVENT" = "push" ]; then
-            tag="$REF_NAME"; push=true
+            # kira-v* publishes. kira-check-* runs the same build and smoke test and pushes nothing: GitHub
+            # lists a workflow for a manual run only when the file is on the default branch, so a check tag
+            # is how to try this file from kira/stable.
+            tag="$REF_NAME"
+            case "$tag" in
+              kira-check-*) push=false ;;
+              *) push=true ;;
+            esac
           else
             tag="$INPUT_TAG"; push="$INPUT_PUSH"
           fi
